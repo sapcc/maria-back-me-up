@@ -1084,6 +1084,13 @@ func (e *RowsEvent) decodeExtraData(data []byte) (err2 error) {
 }
 
 func (e *RowsEvent) DecodeData(pos int, data []byte) (err2 error) {
+	// Recover before anything reads data, the decompression included.
+	defer func() {
+		if r := recover(); r != nil {
+			err2 = e.decodePanicError(r, pos, len(data))
+		}
+	}()
+
 	if e.compressed {
 		data, err2 = mysql.DecompressMariadbData(data[pos:])
 		if err2 != nil {
@@ -1098,12 +1105,6 @@ func (e *RowsEvent) DecodeData(pos int, data []byte) (err2 error) {
 		n   int
 		err error
 	)
-	// ... repeat rows until event-end
-	defer func() {
-		if r := recover(); r != nil {
-			err2 = errors.Errorf("parse rows event panic %v, data %q, parsed rows %#v, table map %#v", r, data, e, e.Table)
-		}
-	}()
 
 	// Pre-allocate memory for rows: before image + (optional) after image
 	rowsLen := 1
@@ -1123,6 +1124,7 @@ func (e *RowsEvent) DecodeData(pos int, data []byte) (err2 error) {
 		rowImageType = EnumRowImageTypeUpdateBI
 	}
 
+	// ... repeat rows until event-end
 	for pos < len(data) {
 		// Parse the first image
 		if n, err = e.decodeImage(data[pos:], e.ColumnBitmap1, rowImageType); err != nil {
@@ -1140,6 +1142,25 @@ func (e *RowsEvent) DecodeData(pos int, data []byte) (err2 error) {
 	}
 
 	return nil
+}
+
+// decodePanicError returns the error for a panic recovered in DecodeData. pos
+// is where the current row image starts in the buffer being decoded: data as
+// passed to DecodeData, or the decompressed row data of a MariaDB compressed
+// event. The message leaves out the event data, the decoded rows and the
+// table map, because they hold row values and errors often end up in logs.
+// A panic value that is an error is wrapped, so it stays in the error chain.
+func (e *RowsEvent) decodePanicError(r any, pos, dataLen int) error {
+	cause, ok := r.(error)
+	if !ok {
+		cause = errors.Errorf("%v", r)
+	}
+	table := "<nil>"
+	if e.Table != nil {
+		table = fmt.Sprintf("%q.%q", e.Table.Schema, e.Table.Table)
+	}
+	return errors.Annotatef(cause, "parse rows event panic (%s, table %s, table id %d, column count %d, row images decoded %d, row image offset %d, data length %d)",
+		e.eventType, table, e.TableID, e.ColumnCount, len(e.Rows), pos, dataLen)
 }
 
 func (e *RowsEvent) Decode(data []byte) error {
@@ -1367,7 +1388,7 @@ func (e *RowsEvent) decodeValue(data []byte, tp byte, meta uint16, isPartial boo
 			hours := int(t / 10000)
 			minutes := int(t%10000) / 100
 			seconds := int(t % 100)
-			if !e.parseTime || months == 0 || days == 0 {
+			if !e.parseTime || !validDate(years, months, days) {
 				v = fmt.Sprintf("%04d-%02d-%02d %02d:%02d:%02d",
 					years, months, days, hours, minutes, seconds)
 			} else {
@@ -1391,12 +1412,13 @@ func (e *RowsEvent) decodeValue(data []byte, tp byte, meta uint16, isPartial boo
 		v = e.parseFracTime(v)
 	case mysql.MYSQL_TYPE_TIME:
 		n = 3
-		i32 := uint32(mysql.FixedLengthInt(data[0:3]))
-		if i32 == 0 {
-			v = "00:00:00"
-		} else {
-			v = fmt.Sprintf("%02d:%02d:%02d", i32/10000, (i32%10000)/100, i32%100)
+		// The legacy TIME format is a signed 3-byte integer (hh*10000 + mm*100 + ss).
+		i32 := mysql.ParseBinaryInt24(data)
+		sign := ""
+		if i32 < 0 {
+			sign, i32 = "-", -i32
 		}
+		v = fmt.Sprintf("%s%02d:%02d:%02d", sign, i32/10000, (i32%10000)/100, i32%100)
 	case mysql.MYSQL_TYPE_TIME2:
 		v, n, err = decodeTime2(data, meta)
 	case mysql.MYSQL_TYPE_DATE:
@@ -1466,8 +1488,6 @@ func (e *RowsEvent) decodeValue(data []byte, tp byte, meta uint16, isPartial boo
 				diff, err = e.decodeJSONPartialBinary(data[meta:n])
 				if err == nil {
 					v = diff
-				} else {
-					fmt.Printf("decodeJSONPartialBinary(%q) fail: %s\n", data[meta:n], err)
 				}
 			} else {
 				var d []byte
@@ -1763,7 +1783,7 @@ func decodeDatetime2(data []byte, dec uint16, parseTime bool) (any, int, error) 
 	// minute = 0 = 0b000000
 	// second = 0 = 0b000000
 	// integer value = 0b1100100000010110000100000000000000000 = 107420450816
-	if !parseTime || intPart < 107420450816 || month == 0 || day == 0 {
+	if !parseTime || intPart < 107420450816 || !validDate(year, month, day) {
 		return formatDatetime(year, month, day, hour, minute, second, int(frac), int(dec)), n, nil
 	}
 
@@ -1834,6 +1854,9 @@ func decodeTime2(data []byte, dec uint16) (string, int, error) {
 	}
 
 	if intPart == 0 && frac == 0 {
+		if dec > 0 {
+			return timeFormat(0, dec, n)
+		}
 		return "00:00:00", n, nil
 	}
 
@@ -1855,7 +1878,7 @@ func timeFormat(tmp int64, dec uint16, n int) (string, int, error) {
 	second := hms % (1 << 6)        /* 6 bits starting at 0th   */
 	secPart := tmp % (1 << 24)
 
-	if secPart != 0 {
+	if dec > 0 {
 		s := fmt.Sprintf("%s%02d:%02d:%02d.%06d", sign, hour, minute, second, secPart)
 		return s[0 : len(s)-(6-int(dec))], n, nil
 	}
