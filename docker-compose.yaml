@@ -5,7 +5,7 @@
 version: '3.5'
 services:
   db_prod:
-    image: mariadb:10.11.20@sha256:aed943ea1f5904cc600bc1459fb25fe09b1a4cf76b6c1ef9a65af57a8b9f1738
+    image: mariadb:13.1.2@sha256:396c449ce655b679f6abca2ecbcf7c2dfe1df233b3f22d83f2db17d5fcd1006c
     restart: on-failure
     environment:
       MYSQL_ROOT_PASSWORD: pw
@@ -16,7 +16,7 @@ services:
       - ./db_prod:/var/lib/mysql
 
   db_backup:
-    image: mariadb:10.11.20@sha256:aed943ea1f5904cc600bc1459fb25fe09b1a4cf76b6c1ef9a65af57a8b9f1738
+    image: mariadb:13.1.2@sha256:396c449ce655b679f6abca2ecbcf7c2dfe1df233b3f22d83f2db17d5fcd1006c
     restart: on-failure
     environment:
       MYSQL_ROOT_PASSWORD: pw
@@ -27,7 +27,7 @@ services:
       - ./db_backup:/var/lib/mysql
 
   db_test:
-    image: mariadb:10.11.20@sha256:aed943ea1f5904cc600bc1459fb25fe09b1a4cf76b6c1ef9a65af57a8b9f1738
+    image: mariadb:13.1.2@sha256:396c449ce655b679f6abca2ecbcf7c2dfe1df233b3f22d83f2db17d5fcd1006c
     restart: on-failure
     environment:
       MYSQL_ROOT_PASSWORD: test
@@ -38,7 +38,7 @@ services:
       - ./db_test:/var/lib/mysql
 
   db_streaming:
-    image: mariadb:10.11.20@sha256:aed943ea1f5904cc600bc1459fb25fe09b1a4cf76b6c1ef9a65af57a8b9f1738
+    image: mariadb:13.1.2@sha256:396c449ce655b679f6abca2ecbcf7c2dfe1df233b3f22d83f2db17d5fcd1006c
     restart: on-failure
     environment:
       MYSQL_ROOT_PASSWORD: streaming
